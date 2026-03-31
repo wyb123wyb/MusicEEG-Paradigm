@@ -9,6 +9,7 @@ Version: 1.2.2
 Description: 
     蓝牙EEG数据接收模块，用于实时采集和保存EEG设备数据及trigger信号
 Change Log:
+     进一步延后了trigger信号的接收时间，避免与数据采集时间重叠
      当前项目在1.2.2版本基础上修改
 """
 
@@ -81,6 +82,9 @@ class BleReceiver:
                 self.logger.addHandler(file_handler)
             else:
                 self.logger.addHandler(logging.NullHandler())
+        self._cmd_lock = threading.Lock()
+        self.notify_subscribed = False
+        self.recv_counter = 0
 
     def read_config(self):
         config = configparser.ConfigParser()
@@ -176,6 +180,7 @@ class BleReceiver:
                     await self.m_client.start_notify(42, self.notification_handler)
                 else:
                     await self.m_client.start_notify(5, self.notification_handler)
+                self.notify_subscribed = True
                 
                 await self.event.wait()  # 持续接收数据，直到进程终止
         except Exception as e:
@@ -248,6 +253,7 @@ class BleReceiver:
                 # order = data[2]
                 # print(data_trigger)
                 g_data_counter = g_data_counter + 1
+                self.recv_counter += 1
                 # battery = data[136:138]
                 raw_data_one_frame = np.zeros([self.channel_num + 1, SAMPLES_PER_FRAME])
                 for frame_idx in range(0, SAMPLES_PER_FRAME):
@@ -329,10 +335,6 @@ class BleReceiver:
             time.sleep(1)
             continue
         queue.put("ble connected")
-        command_data = bytearray([0x02, 0x02])
-        self.run_async(self.send_control_command(command_data))
-        command_data = bytearray([0x02, 0x01])
-        self.run_async(self.send_control_command(command_data))
         # command_data = bytearray([0xFF, 0x02])  # 重置trigger
         # self.run_async(self.send_control_command(command_data))
         server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)  # 创建套接字
@@ -383,10 +385,11 @@ class BleReceiver:
             is_ble = "ble" in self.m_device_name.lower()
             is_msm = "msm" in self.m_device_name.lower()
             
-            if is_ble and not is_msm:
-                await self.m_client.write_gatt_char(40, command_data)
-            else:
-                await self.m_client.write_gatt_char(8, command_data)
+            with self._cmd_lock:
+                if is_ble and not is_msm:
+                    await self.m_client.write_gatt_char(40, command_data)
+                else:
+                    await self.m_client.write_gatt_char(8, command_data)
 
     def run_async(self, coro):
         """在子线程中运行异步协程"""

@@ -71,28 +71,53 @@ class BLEWorker(QThread):
                 # 使用 create_task 让它在后台运行
                 recv_task = asyncio.create_task(self.receiver.start_notification())
                 
-                # 等待连接建立
-                # start_notification 内部会建立连接并赋值给 self.receiver.m_client
-                max_retries = 50
+                max_retries = 100
                 for _ in range(max_retries):
                     if self.receiver.m_client and self.receiver.m_client.is_connected:
                         break
                     await asyncio.sleep(0.2)
-                
-                if self.receiver.m_client and self.receiver.m_client.is_connected:
+                notify_retries = 100
+                for _ in range(notify_retries):
+                    if getattr(self.receiver, "notify_subscribed", False):
+                        break
+                    await asyncio.sleep(0.2)
+                if getattr(self.receiver, "notify_subscribed", False):
                     self.status_changed.emit("正在发送初始化指令...")
-                    logger.info("Sending initialization commands...")
-                    try:
-                        await self.receiver.send_control_command(bytearray([0x02, 0x02]))
-                        await asyncio.sleep(0.5)
-                        
-                        await self.receiver.send_control_command(bytearray([0x02, 0x01]))
-                        logger.info("Initialization commands sent successfully")
-                    except Exception as e:
-                        logger.error(f"Failed to send init commands: {e}")
-                        self.status_changed.emit(f"初始化指令发送失败: {e}")
+                    skip_init = False
+                    pre_checks = 10
+                    for _ in range(pre_checks):
+                        if getattr(self.receiver, "recv_counter", 0) >= 5:
+                            skip_init = True
+                            break
+                        await asyncio.sleep(0.2)
+                    if skip_init:
+                        logger.info("Data already flowing, skip initialization commands")
+                    else:
+                        logger.info("Sending initialization commands...")
+                        try:
+                            await self.receiver.send_control_command(bytearray([0x02, 0x02]))
+                            await asyncio.sleep(1.2)
+                            
+                            await self.receiver.send_control_command(bytearray([0x02, 0x01]))
+                            logger.info("Initialization commands sent successfully")
+                        except Exception as e:
+                            logger.error(f"Failed to send init commands: {e}")
+                            self.status_changed.emit(f"初始化指令发送失败: {e}")
                 else:
-                    logger.warning("Timeout waiting for BLE connection ready")
+                    if self.receiver.m_client and self.receiver.m_client.is_connected:
+                        self.status_changed.emit("正在发送初始化指令...")
+                        logger.info("Sending initialization commands (notify未就绪但已连接)")
+                        try:
+                            await self.receiver.send_control_command(bytearray([0x02, 0x02]))
+                            await asyncio.sleep(1.2)
+                            
+                            await self.receiver.send_control_command(bytearray([0x02, 0x01]))
+                            logger.info("Initialization commands sent successfully")
+                        except Exception as e:
+                            logger.error(f"Failed to send init commands: {e}")
+                            self.status_changed.emit(f"初始化指令发送失败: {e}")
+                    else:
+                        logger.warning("Timeout waiting for BLE connection ready")
 
                 # 等待接收任务结束
                 await recv_task
